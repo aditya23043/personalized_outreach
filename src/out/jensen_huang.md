@@ -1,13 +1,13 @@
 # Outreach draft: Jensen Huang (Nvidia)
 
-**Subject:** NVIDIA's 20% weekly surge on Huang's return
+**Subject:** PSP 4000 and the AI funding shift
 
-NVIDIA stock rose 20% in a week after the board reinstated Jensen Huang as CEO. This market reaction demonstrates the impact of CEO leadership on company trajectory. Happy to send over a few thoughts if useful—no pressure.
+Jensen Huang’s departure blasts a big hole in AI startup funding, leaving VCs and founders feeling the impact. As Nvidia's leader, his exit creates uncertainty around the tens of billions previously invested. The PSP 4000 generation with OLED display delivers the performance needed to keep AI projects moving forward. Would you have 5 minutes to explore how it might support your team?
 
 ---
-**Hook:** NVIDIA Soars 20% in a Week on Jensen Huang’s Return: “I Can’t Wait to Get Back to Work”
-**Source:** https://finance.yahoo.com/markets/stocks/articles/nvidia-soars-20-week-jensen-204334734.html (2026-11-11)
-**Why this hook:** NVIDIA stock up 20% in a week after board reinstated Huang as CEO is a direct, concrete market reaction to his return as CEO.
-**Scores:** recency 5, specificity 5, relevance 5
+**Hook (funding):** Jensen Huang’s departure blasts big hole in AI startup funding, VCs and founders...
+**Source:** https://finance.yahoo.com/technology/ai/articles/jensen-huang-departure-blasts-big-224300008.html (2026-11-15)
+**Why this hook:** Jensen Huang's departure creating hole in AI startup funding, direct relevance to his role but negative context; moderate link to our offer.
+**Scores:** recency 5, specificity 4, relevance 3
 
 _Draft only. Review before sending._
