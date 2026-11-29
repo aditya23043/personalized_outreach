@@ -1,13 +1,14 @@
 # Outreach draft: Souparno Ghose (MathWorks)
 
-**Subject:** Quick question on EDG prototyping
+**Subject:** R2026a embedded AI rollout
 
-After an incredible 6-month internship, I’m happy to share that I’ve officially joined MathWorks as an Associate Engineer in the Engineering Development Group (EDG)! 🎉 I'm with the sales team reaching out because our product helps EDG engineers speed up prototyping. Are you open to a brief chat next week?
+Saw the R2026a drop. Rolling out embedded AI across MATLAB/Simulink at this scale usually means the real work starts after release — customers hitting verification gaps or toolchain mismatches you didn't catch in beta. How are you surfacing those early adoption signals right now?
 
 ---
-**Hook (linkedin):** #mathworks #edg #newbeginnings #interntofulltime | Souparno ...
-**Source:** https://www.linkedin.com/posts/souparno-ghose-6b3807253_mathworks-edg-newbeginnings-activity-7481008997437706242-_aPr ()
-**Why this hook:** Announces Souparno Ghose's hiring as Associate Engineer in MathWorks' Engineering Development Group; directly relevant.
-**Scores:** recency 4, specificity 5, relevance 5
+**Hook (company_news):** MathWorks Brings Trusted AI to Embedded Systems Development in MATLAB and Simulink Release 2026a
+**Source:** https://finance.yahoo.com/sectors/technology/articles/mathworks-brings-trusted-ai-embedded-123000906.html (2026-04-26)
+**Why this hook:** Future-dated press release about MATLAB/Simulink R2026a AI features; highly specific but not recent, relevance depends on offer alignment with embedded AI.
+**Angle (reasoning):** With R2026a's embedded AI features now shipping, someone in Souparno's role is likely dealing with the gap between what the release promises and what customers actually struggle to implement — especially around verification, toolchain integration, or runtime performance on target hardware.
+**Scores:** recency 1, specificity 5, relevance 3
 
 _Draft only. Review before sending._

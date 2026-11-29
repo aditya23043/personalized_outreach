@@ -25,7 +25,7 @@ PROVIDERS = {
     "ollama": ("http://localhost:11434/v1", None, "llama3.1:8b"),
     # Free models carry a ":free" suffix. Browse openrouter.ai/models and filter by
     # "free"; set LLM_MODEL to override if this one is retired or rate-limited.
-    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "nvidia/nemotron-3.5-lightning:free"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "nvidia/nemotron-3-ultra-550b-a55b:free"),
 }
 
 
@@ -36,6 +36,7 @@ class Signal(BaseModel):
     url: str
     date: str = ""
     source: str = ""  # linkedin | company_news | job_postings | funding | exec_interview | press
+    scope: str = ""   # "person" (about the prospect) or "company" (about their employer)
 
 
 class Score(BaseModel):
@@ -51,6 +52,7 @@ class ScoreList(BaseModel):
 
 
 class Draft(BaseModel):
+    angle: str  # reasoning for the human reviewer: their likely problem + bridge to the offer
     subject: str
     body: str
 
@@ -64,87 +66,108 @@ def get_client(provider: str) -> tuple[OpenAI, str]:
     return OpenAI(base_url=base_url, api_key=key), os.environ.get("LLM_MODEL", model)
 
 
-def llm_json(client, model, system, user, schema, retries=2):
-    """Call the LLM, expect JSON, validate with Pydantic, retry on bad output."""
+def llm_json(client, model, system, user, schema, retries=3, max_tokens=3000):
+    """Call the LLM, expect JSON, validate with Pydantic, retry on empty or bad output."""
     msg = user
-    for _ in range(retries + 1):
+    last_problem = "unknown"
+    for attempt in range(retries + 1):
         resp = client.chat.completions.create(
             model=model,
             temperature=0.3,
+            max_tokens=max_tokens,  # headroom so reasoning models don't run out before answering
             messages=[
                 {"role": "system", "content": system + "\nRespond with valid JSON only, no prose, no code fences."},
                 {"role": "user", "content": msg},
             ],
         )
-        text = resp.choices[0].message.content.strip()
-        text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
-        try:
-            return schema.model_validate_json(text)
-        except ValidationError as e:
-            msg = f"{user}\n\nYour previous output was invalid: {e}\nReturn corrected JSON."
-    raise RuntimeError("LLM failed to return valid JSON")
+        # Providers (esp. free tiers) sometimes return no choices or empty content.
+        if not resp.choices:
+            last_problem = f"no choices returned ({getattr(resp, 'error', None)})"
+        else:
+            choice = resp.choices[0]
+            text = (choice.message.content or "").strip()
+            if text:
+                text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
+                try:
+                    return schema.model_validate_json(text)
+                except ValidationError as e:
+                    last_problem = f"invalid JSON: {e}"
+                    msg = f"{user}\n\nYour previous output was invalid: {e}\nReturn corrected JSON."
+            else:
+                last_problem = f"empty content (finish_reason={choice.finish_reason})"
+        print(f"    ! LLM attempt {attempt + 1}/{retries + 1} failed: {last_problem}")
+        time.sleep(1 + attempt)
+    raise RuntimeError(f"LLM failed after {retries + 1} attempts. Last problem: {last_problem}")
 
 
 # ---------- stage 1: signal gathering ----------
-# source type -> (search kind, query templates)
-# "news" hits the news index (has dates); "text" hits the general web index.
+# source type -> (scope, search kind, query templates)
+# Queries are deliberately simple: DuckDuckGo handles long OR-chains and stacked
+# quotes poorly and returns nothing. Person-scope sources can legitimately be empty
+# for newer people; company-scope sources are the fallback.
 SOURCES = {
-    "linkedin": ("text", [
+    "linkedin": ("person", "text", [
+        '"{name}" {company} linkedin',
         'site:linkedin.com/posts "{name}"',
-        'site:linkedin.com/in "{name}" "{company}"',
     ]),
-    "company_news": ("news", [
-        '"{company}" announces OR launches OR partnership',
-    ]),
-    "job_postings": ("text", [
-        '"{company}" hiring {title}',
-        '"{company}" jobs site:boards.greenhouse.io OR site:jobs.lever.co OR site:jobs.ashbyhq.com',
-    ]),
-    "funding": ("news", [
-        '"{company}" raises OR funding OR "Series A" OR "Series B"',
-    ]),
-    "exec_interview": ("text", [
-        '"{name}" "{company}" interview OR podcast OR keynote',
-    ]),
-    "press": ("news", [
-        '"{company}" "{name}"',
-    ]),
+    "exec_interview": ("person", "text", ['"{name}" {company} interview podcast']),
+    "press": ("person", "news", ['"{name}" {company}']),
+    "company_news": ("company", "news", ["{company} news", "{company} announces"]),
+    "funding": ("company", "news", ["{company} funding"]),
+    "job_postings": ("company", "text", ["{company} hiring {title}", "{company} careers jobs"]),
 }
 
 
-def gather_signals(name, company, title="", per_query=10, pause=1.0) -> list[Signal]:
-    seen, signals = set(), []
+def _search(ddgs, kind, query, n, retries=1):
+    """Run one search. Retries on errors; reports failures instead of hiding them."""
+    fn = ddgs.news if kind == "news" else ddgs.text
+    for attempt in range(retries + 1):
+        try:
+            return fn(query, max_results=n)
+        except Exception as e:
+            msg = f"{type(e).__name__}: {e}"
+            if "no results" in msg.lower():  # a genuinely empty result, not a failure
+                return []
+            if attempt < retries:
+                time.sleep(2 * (attempt + 1))
+                continue
+            print(f"    ! search failed for {query!r}: {msg}")
+    return []
+
+
+def gather_signals(name, company, title="", per_query=4, pause=1.0) -> list[Signal]:
+    seen, signals, counts = set(), [], {}
     with DDGS() as ddgs:
-        for source, (kind, templates) in SOURCES.items():
+        for source, (scope, kind, templates) in SOURCES.items():
+            counts[source] = 0
             for template in templates:
-                q = template.format(name=name, company=company, title=title or "")
-                try:
-                    if kind == "news":
-                        results = ddgs.news(q, max_results=per_query)
-                    else:
-                        results = ddgs.text(q, max_results=per_query, timelimit="y")
-                except Exception:
-                    results = []
-                for r in results:
+                q = " ".join(template.format(name=name, company=company, title=title).split())
+                for r in _search(ddgs, kind, q, per_query):
                     url = r.get("url") or r.get("href", "")
                     if not url or url in seen:
                         continue
                     seen.add(url)
+                    counts[source] += 1
                     signals.append(Signal(
                         title=r.get("title", ""),
                         snippet=r.get("body", ""),
                         url=url,
                         date=str(r.get("date", ""))[:10],
                         source=source,
+                        scope=scope,
                     ))
                 time.sleep(pause)  # be gentle; DDG rate-limits aggressive callers
+    print("    per source: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    n_person = sum(1 for s in signals if s.scope == "person")
+    if signals and n_person == 0:
+        print("    note: nothing found about the person; falling back to company-level signals")
     return signals
 
 
 # ---------- stage 2: scoring ----------
 def score_signals(client, model, signals, name, title, company, offer):
     listing = "\n".join(
-        f"[{i}] <{s.source}> ({s.date or 'undated'}) {s.title} - {s.snippet}"
+        f"[{i}] <{s.source}/{s.scope}> ({s.date or 'undated'}) {s.title} - {s.snippet}"
         for i, s in enumerate(signals)
     )
     system = (
@@ -155,6 +178,9 @@ def score_signals(client, model, signals, name, title, company, offer):
         "and interviews are strongest (their own words); funding and job postings imply concrete "
         "initiatives (e.g. hiring SDRs = scaling outbound); generic press is weakest. "
         "Penalise signals that are not clearly about this company or person. "
+        "Scope: person = about the prospect, company = about their employer. Prefer person-scope "
+        "when comparably good, but a strong recent company signal beats a weak or off-target "
+        "person signal. A LinkedIn profile snippet is useful for role context, not a hook by itself. "
         "Return {\"scores\": [{\"index\", \"recency\", \"specificity\", \"relevance\", \"reason\"}]}."
     )
     user = f"Prospect: {name}, {title} at {company}\nOur offer: {offer}\n\nSignals:\n{listing}"
@@ -165,20 +191,42 @@ def score_signals(client, model, signals, name, title, company, offer):
 
 
 # ---------- stage 3: draft ----------
+DRAFT_SYSTEM = """You write first-touch cold emails from a sales rep to ONE specific person.
+The email must feel written TO them, not ABOUT them.
+
+Work in this order. Fill `angle` first; it is shown to the human reviewer:
+1. What does this hook mean for this person's day-to-day priorities in their role?
+   State one plausible problem or goal they have because of it.
+2. What is the honest, specific bridge from that problem to our offer? If the fit is
+   weak, keep the bridge tentative and curious. Never claim the offer solves something
+   it plainly does not.
+
+Email rules:
+- Speak directly to them ("you", "your team"). Never describe them in the third person
+  and never restate the headline back to them.
+- Reference the hook in at most one short clause, as a shared observation, not a news report.
+- Spend the rest on their likely problem, then a one-line bridge to the offer.
+- Under 90 words. End with ONE question about THEIR situation (not "do you have 5 minutes?").
+- No flattery, no buzzwords, no facts beyond what the hook states. Do not dramatise bad news.
+- If the hook scope is "company", you know nothing about what this person personally did.
+  Anchor on the company event and what it likely means for someone in their role. Do not
+  imply you have followed their work.
+
+Contrast (different topic, to show the style):
+BAD:  "Acme raised a $20M Series B. Our tool saves reps time. Want a demo?"
+GOOD: "Saw Acme's Series B. Going from 5 to 15 reps usually turns ramp time into the
+       bottleneck. How are you onboarding the new SDRs right now?"
+
+Return {"angle": str, "subject": str, "body": str}."""
+
+
 def write_draft(client, model, signal, why, name, title, company, offer, sender):
-    system = (
-        "You write cold outreach emails that get replies. Rules: under 100 words, "
-        "open with the specific hook (not a generic greeting line), one sentence linking it "
-        "to the prospect's role, one soft call to action. No flattery, no buzzwords, "
-        "never invent facts beyond the hook provided. "
-        "Return {\"subject\": str, \"body\": str}."
-    )
     user = (
         f"Prospect: {name}, {title} at {company}\nSender: {sender}\nOffer: {offer}\n"
-        f"Hook: {signal.title} - {signal.snippet} (source date {signal.date})\n"
-        f"Why this hook: {why}"
+        f"Hook ({signal.source}, scope={signal.scope}): {signal.title} - {signal.snippet} (source date {signal.date})\n"
+        f"Why this hook was chosen: {why}"
     )
-    return llm_json(client, model, system, user, Draft)
+    return llm_json(client, model, DRAFT_SYSTEM, user, Draft)
 
 
 # ---------- orchestration ----------
@@ -188,7 +236,8 @@ def run(args):
     print("1/3 Gathering signals...")
     signals = gather_signals(args.name, args.company, args.title)
     if not signals:
-        raise SystemExit("No signals found. (Edge-case handling comes later.)")
+        raise SystemExit("No signals found. If the log above shows search failures, you were likely "
+                         "rate-limited: wait a minute and retry, or raise `pause` in gather_signals.")
     print(f"    found {len(signals)} signals")
 
     print("2/3 Scoring signals...")
@@ -204,6 +253,7 @@ def run(args):
         f"**Subject:** {draft.subject}\n\n{draft.body}\n\n---\n"
         f"**Hook ({hook.source}):** {hook.title}\n**Source:** {hook.url} ({hook.date})\n"
         f"**Why this hook:** {best.reason}\n"
+        f"**Angle (reasoning):** {draft.angle}\n"
         f"**Scores:** recency {best.recency}, specificity {best.specificity}, relevance {best.relevance}\n"
         f"\n_Draft only. Review before sending._\n"
     )
