@@ -245,6 +245,16 @@ Tonality: peer to peer. Warm, direct, confident, curious; a smart colleague who 
 homework, not a salesperson. Plain words, short sentences. No hype, no flattery, no buzzwords,
 no exclamation marks, no begging. Respect their time: 90-130 words in the body.
 
+Writing style (it must read like a person typed it, not a template):
+- Never use em dashes or en dashes. Use a period or a comma, or rewrite the sentence.
+- No colon-led lists ("this helps with: a, b and c") and no three-item benefit lists.
+  Mention at most one benefit, in a normal sentence.
+- No colons or semicolons inside sentences. Use ordinary connecting words (and, so, because).
+- No congratulations and no filler openers or phrases such as "exactly that", "I wanted to
+  reach out", "figured it could", "touch base", "leverage", "streamline", "usually means".
+- Write in first person ("I", "we"). Contractions are fine. Vary sentence length.
+- Sound like you are messaging a colleague you respect, not drafting a press release.
+
 Hard rules:
 - Speak to "you" and "your team". Never restate the headline or describe them in third person.
 - No invented facts, names, statistics or customer results. Use only the hook and the offer text.
@@ -253,6 +263,8 @@ Hard rules:
   Anchor on the company event and what it likely means for someone in their role. Do not imply
   you have followed their work.
 - Subject: under 7 words, specific to their situation, no clickbait, no "quick question".
+- Do not infer extra facts about them or about how our offer works. Mention only what appears
+  in the hook or the offer text.
 
 Illustration of the style (different topic; do not copy its claims):
 Subject: Ramp time for the new SDR cohort
