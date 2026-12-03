@@ -48,6 +48,8 @@ class Score(BaseModel):
 
 
 class ScoreList(BaseModel):
+    offer_fit: int = Field(ge=1, le=5)  # would THIS person care about the offer at all?
+    offer_fit_reason: str
     scores: list[Score]
 
 
@@ -128,8 +130,9 @@ SOURCES = {
 TEXT_BACKENDS = ["duckduckgo", "brave", "bing", "mojeek", "yahoo", "auto"]
 NEWS_BACKENDS = ["duckduckgo", "bing", "yahoo", "auto"]
 
-print("Available text backends: ", TEXT_BACKENDS)
-print("Available news backends: ", NEWS_BACKENDS)
+# Relevancy
+MIN_OFFER_FIT = 3   # below this, the offer is irrelevant to this person: don't draft
+MIN_RELEVANCE = 4   # below this, no signal is a strong enough hook: don't draft
 
 
 def _search(kind, query, n):
@@ -199,16 +202,24 @@ def score_signals(client, model, signals, name, title, company, offer):
         "Penalise signals that are not clearly about this company or person. "
         "Scope: person = about the prospect, company = about their employer. Prefer person-scope "
         "when comparably good, but a strong recent company signal beats a weak or off-target "
-        "person signal. A LinkedIn profile snippet is useful for role context, not a hook by itself. "
+        "person signal. A LinkedIn profile or post showing a recent role change or new job is a valid "
+        "hook when the offer relates to starting a role. Otherwise a bare profile snippet is only "
+        "role context. "
         "Keep each reason under 15 words. "
-        "Return {\"scores\": [{\"index\", \"recency\", \"specificity\", \"relevance\", \"reason\"}]}."
+        "FIRST decide offer_fit (1-5): how plausible is it that THIS person, in their role at THIS "
+        "company, would care about our offer at all, ignoring the signals? Be strict. Use 1-2 if the "
+        "offer has no believable connection to their role or work (for example a consumer gadget "
+        "offered to a software engineer), 3 if loosely related, 4-5 only if it clearly addresses "
+        "something in their job. Never stretch to invent a connection. Then score each signal. "
+        "Return {\"offer_fit\": int, \"offer_fit_reason\": str, "
+        "\"scores\": [{\"index\", \"recency\", \"specificity\", \"relevance\", \"reason\"}]}."
     )
     user = f"Prospect: {name}, {title} at {company}\nOur offer: {offer}\n\nSignals:\n{listing}"
-    result = llm_json(client, model, system, user,
-                      ScoreList, max_tokens=6000)
+    result = llm_json(client, model, system, user, ScoreList, max_tokens=6000)
     valid = [s for s in result.scores if 0 <= s.index < len(signals)]
-    best = max(valid, key=lambda s: s.recency + s.specificity + 2 * s.relevance)
-    return best, valid
+    strong = [s for s in valid if s.relevance >= MIN_RELEVANCE]
+    best = max(strong, key=lambda s: s.recency + s.specificity + 2 * s.relevance) if strong else None
+    return result, valid, best
 
 
 # ---------- stage 3: draft ----------
@@ -297,10 +308,26 @@ def write_draft(client, model, signal, why, name, title, company, offer, sender)
     )
     return llm_json(client, model, DRAFT_SYSTEM, user, Draft)
 
+def no_draft(args, verdict, reason):
+    report = (
+        f"# No outreach draft: {args.name} ({args.company})\n\n"
+        f"**Verdict:** {verdict}\n**Reason:** {reason}\n**Offer:** {args.offer}\n\n"
+        f"_No email generated. Try a different offer or prospect._\n"
+    )
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(exist_ok=True)
+    out_file = out_dir / f"{args.name.replace(' ', '_').lower()}.md"
+    out_file.write_text(report)
+    print("\n" + report)
+    print(f"Saved to {out_file}")
 
 # ---------- orchestration ----------
 def run(args):
     client, model = get_client(args.provider)
+
+    print("Available text backends: ", TEXT_BACKENDS)
+    print("Available news backends: ", NEWS_BACKENDS)
+
 
     print("1/3 Gathering signals...")
     signals = gather_signals(args.name, args.company, args.title)
@@ -310,7 +337,19 @@ def run(args):
     print(f"    found {len(signals)} signals")
 
     print("2/3 Scoring signals...")
-    best, scores = score_signals(client, model, signals, args.name, args.title, args.company, args.offer)
+    result, scores, best = score_signals(client, model, signals, args.name, args.title,
+                                         args.company, args.offer)
+    print(f"    offer fit: {result.offer_fit}/5 ({result.offer_fit_reason})")
+
+    if result.offer_fit < MIN_OFFER_FIT:
+        return no_draft(args, "IRRELEVANT OFFER", result.offer_fit_reason)
+    if best is None:
+        top = max(scores, key=lambda s: s.relevance, default=None)
+        reason = f"No signal reached relevance {MIN_RELEVANCE}/5."
+        if top:
+            reason += f" Closest was signal [{top.index}] at {top.relevance}/5: {top.reason}"
+        return no_draft(args, "NO STRONG HOOK", reason)
+
     hook = signals[best.index]
 
     print("3/3 Drafting...")
@@ -326,7 +365,7 @@ def run(args):
         f"**Scores:** recency {best.recency}, specificity {best.specificity}, relevance {best.relevance}\n"
         f"\n_Draft only. Review before sending._\n"
     )
-    out_dir = Path("out")
+    out_dir = Path(args.out_dir)
     out_dir.mkdir(exist_ok=True)
     out_file = out_dir / f"{args.name.replace(' ', '_').lower()}.md"
     out_file.write_text(report)
@@ -341,5 +380,6 @@ if __name__ == "__main__":
     p.add_argument("--title", default="")
     p.add_argument("--offer", default="our product")
     p.add_argument("--sender", default="[Your name]")
-    p.add_argument("--provider", choices=PROVIDERS, default="groq")
+    p.add_argument("--provider", choices=PROVIDERS, default="openrouter")
+    p.add_argument("--out-dir", default="out")
     run(p.parse_args())
